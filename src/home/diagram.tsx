@@ -1,16 +1,16 @@
-import { type ReactNode, useEffect } from 'react';
-import { Platform } from 'react-native';
+import { createContext, type ReactNode, use, useEffect, useState } from 'react';
+import { Platform, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
-  useAnimatedProps,
+  useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withDelay,
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import { Circle, Ellipse, G, Path, Rect, Text } from 'react-native-svg';
+import Svg, { Ellipse, G, Path, Rect, Text } from 'react-native-svg';
 import { colors, mix } from '@/core/theme';
 
 /* The pieces shared by the diagrams of the home page. */
@@ -111,11 +111,49 @@ export function Arrow({ points, dashed }: { points: Point[]; dashed?: boolean })
   );
 }
 
-const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+/** Pixels per viewBox unit. */
+const Scale = createContext(0);
+
+interface DiagramProps {
+  /** Size of the viewBox */
+  width: number;
+  height: number;
+  /** Read by screen readers in place of the drawing */
+  description: string;
+  /** Must give the diagram the same aspect ratio as the viewBox */
+  style: StyleProp<ViewStyle>;
+  /** The moving `Packet`s */
+  packets: ReactNode;
+  /** The drawing: it must not change over time */
+  children: ReactNode;
+}
+
+/**
+ * A static SVG with the packets moving on a layer above it.
+ * Never animate something inside the Svg: any change makes react-native-svg redraw the whole drawing, at every frame.
+ */
+export function Diagram({ width, height, description, style, packets, children }: DiagramProps) {
+  const [scale, setScale] = useState(0);
+  return (
+    <View
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={description}
+      onLayout={(e) => setScale(e.nativeEvent.layout.width / width)}
+      style={style}
+    >
+      <Svg width="100%" height="100%" viewBox={`0 0 ${width} ${height}`}>
+        {children}
+      </Svg>
+      <View style={styles.packets}>{scale > 0 && <Scale value={scale}>{packets}</Scale>}</View>
+    </View>
+  );
+}
 
 /** A data packet moving on a straight arrow. Hidden when the user prefers reduced motion. */
 export function Packet({ from, to, delay = 0, back }: { from: Point; to: Point; delay?: number; back?: boolean }) {
   const reducedMotion = useReducedMotion();
+  const scale = use(Scale);
   const progress = useSharedValue(0);
 
   useEffect(() => {
@@ -125,12 +163,33 @@ export function Packet({ from, to, delay = 0, back }: { from: Point; to: Point; 
     return () => cancelAnimation(progress);
   }, [delay, progress, reducedMotion]);
 
-  const animatedProps = useAnimatedProps(() => ({
-    cx: from[0] + (to[0] - from[0]) * progress.get(),
-    cy: from[1] + (to[1] - from[1]) * progress.get(),
+  const [dx, dy] = [(to[0] - from[0]) * scale, (to[1] - from[1]) * scale];
+  // only transform: it moves the view without a new layout or a redraw
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: dx * progress.get() }, { translateY: dy * progress.get() }],
   }));
 
-  return reducedMotion ? null : (
-    <AnimatedCircle animatedProps={animatedProps} r={back ? 4 : 5} fill={back ? colors.stream : colors.primary} />
+  if (reducedMotion) return null;
+  const r = (back ? 4 : 5) * scale;
+  return (
+    <Animated.View
+      style={[
+        styles.packet,
+        {
+          left: from[0] * scale - r,
+          top: from[1] * scale - r,
+          width: r * 2,
+          height: r * 2,
+          borderRadius: r,
+          backgroundColor: back ? colors.stream : colors.primary,
+        },
+        animatedStyle,
+      ]}
+    />
   );
 }
+
+const styles = StyleSheet.create({
+  packets: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' },
+  packet: { position: 'absolute' },
+});
